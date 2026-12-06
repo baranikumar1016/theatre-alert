@@ -8,5 +8,9 @@
     "started": false,
     "alerted": false,
     "blocked": true
+  },
+  "seats.movie 20261217": {
+    "seen": [],
+    "blocked": false
   }
 }
