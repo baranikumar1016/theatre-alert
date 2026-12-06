@@ -27,7 +27,9 @@ BASE_URL = "https://seats.movie/tiruppur/movies/avengers-doomsday-et00439706"
 # One page per date, written YYYYMMDD. Add more dates if you want, e.g. "20261218".
 # Please keep this list short: seats.movie is a free site run by one person.
 DATES = ["20261217"]
-ALARM_REPEATS = 5
+ALARM_REPEATS = 5        # messages sent at once when a new cinema is found
+REMIND_EVERY_MIN = 30    # then repeat the alert every 30 minutes
+MAX_REMINDERS = 6        # 6 reminders x 30 min = 3 hours, then it stops
 # --------------------------------
 
 STATE_FILE = "state.json"
@@ -159,6 +161,17 @@ def main():
                 site, {"max": None, "names": [], "blocked": False, "unreadable": False}
             )
 
+            # Repeat an earlier new-cinema alert every REMIND_EVERY_MIN minutes.
+            pend = s.get("pending")
+            if (
+                pend
+                and pend["count"] < MAX_REMINDERS
+                and time.time() - pend["last"] >= REMIND_EVERY_MIN * 60
+            ):
+                send_telegram(f"REMINDER {pend['count'] + 1}/{MAX_REMINDERS}\n{pend['msg']}")
+                pend["count"] += 1
+                pend["last"] = time.time()
+
             try:
                 resp = page.goto(url, wait_until="domcontentloaded", timeout=60000)
                 page.wait_for_timeout(6000)
@@ -219,6 +232,7 @@ def main():
                     time.sleep(3)
                 s["max"] = cinemas
                 s["names"] = sorted(set(s["names"]) | set(shows_map))
+                s["pending"] = {"msg": msg, "last": time.time(), "count": 0}
             print(f"[{site}] checked: {shows} shows, {cinemas} cinemas")
 
         browser.close()
