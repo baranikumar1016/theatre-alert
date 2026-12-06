@@ -42,7 +42,9 @@ CITY_RE = re.compile(r"^tirupp?ur\s*[·•|-]", re.I)
 
 def send_telegram(text):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    data = urllib.parse.urlencode({"chat_id": CHAT_ID, "text": text}).encode()
+    data = urllib.parse.urlencode(
+        {"chat_id": CHAT_ID, "text": text, "disable_web_page_preview": "true"}
+    ).encode()
     urllib.request.urlopen(url, data=data, timeout=20)
 
 
