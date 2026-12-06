@@ -32,6 +32,11 @@ BASE_URL = "https://seats.movie/tiruppur/movies/avengers-doomsday-et00439706"
 # One page per date, written YYYYMMDD. Add more dates if you want, e.g. "20261218".
 # Please keep this list short: seats.movie is a free site run by one person.
 DATES = ["20261217"]
+# The link shown at the bottom of each message, one per date (YYYYMMDD).
+# A date missing here falls back to the seats.movie page.
+BOOKING_URLS = {
+    "20261217": "https://in.bookmyshow.com/movies/tiruppur/avengers-doomsday/buytickets/ET00526312/20261217?etCodes=*&language=tamil&refEventCode=ET00526312",
+}
 STATUS_EVERY_MIN = 30    # status message interval
 ALARM_REPEATS = 5        # messages sent at once when a NEW cinema is found
 # --------------------------------
@@ -129,7 +134,7 @@ def collect_shows(page):
     return merged
 
 
-def format_message(header, shows_map, new_names):
+def format_message(header, shows_map, new_names, url):
     lines = [f"{header},"]
     if shows_map:
         for n, name in enumerate(sorted(shows_map), start=1):
@@ -139,6 +144,8 @@ def format_message(header, shows_map, new_names):
             lines.append(f"Show timings : {times}")
     else:
         lines.append("Could not read the theatre list.")
+    lines.append("")
+    lines.append(url)
     return "\n".join(lines)
 
 
@@ -202,15 +209,16 @@ def main():
             read = sum(len(v) for v in shows_map.values())
             print(f"[{site}] read {read} of {shows} shows from {len(shows_map)} cinemas")
 
+            link = BOOKING_URLS.get(date, url)
             title = f"{MOVIE_NAME} - {pretty_date(date)}"
             if increased:
                 new_names = {n for n in shows_map if n not in s["names"]}
-                msg = format_message(f"NEW THEATRE OPEN - {title}", shows_map, new_names)
+                msg = format_message(f"NEW THEATRE OPEN - {title}", shows_map, new_names, url)
                 for _ in range(ALARM_REPEATS):
                     send_telegram(msg)
                     time.sleep(3)
             else:
-                send_telegram(format_message(title, shows_map, set()))
+                send_telegram(format_message(title, shows_map, set(), link))
 
             s["max"] = max(s["max"] or 0, cinemas)
             s["names"] = sorted(set(s["names"]) | set(shows_map))
