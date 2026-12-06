@@ -1,9 +1,11 @@
 """
-New-cinema watcher for seats.movie (runs on GitHub Actions every ~5 minutes).
-Opens the movie page in a headless Chrome and reads the header line
-"N shows at M cinemas". Sends a Telegram alert when M goes UP, listing every
-cinema with its show timings:
+Cinema watcher for seats.movie (runs on GitHub Actions every ~5 minutes).
 
+- Every STATUS_EVERY_MIN minutes it sends a status message to Telegram:
+  which cinemas are open and their show timings.
+- When the number of cinemas goes UP, it sends an immediate NEW CINEMA alert.
+
+Message format:
     Avengers: Doomsday - 17/12
     1. Cinema name
        Show timings: 6:01 AM, 6:30 AM, ...
@@ -27,9 +29,8 @@ BASE_URL = "https://seats.movie/tiruppur/movies/avengers-doomsday-et00439706"
 # One page per date, written YYYYMMDD. Add more dates if you want, e.g. "20261218".
 # Please keep this list short: seats.movie is a free site run by one person.
 DATES = ["20261217"]
-ALARM_REPEATS = 5        # messages sent at once when a new cinema is found
-REMIND_EVERY_MIN = 30    # then repeat the alert every 30 minutes
-MAX_REMINDERS = 6        # 6 reminders x 30 min = 3 hours, then it stops
+STATUS_EVERY_MIN = 30    # status message interval
+ALARM_REPEATS = 5        # messages sent at once when a NEW cinema is found
 # --------------------------------
 
 STATE_FILE = "state.json"
@@ -101,8 +102,10 @@ def time_key(t):
 
 
 def collect_shows(page):
-    """Reads the page, then tries 'All shows' and each time-of-day chip, and merges."""
+    """Reads the page, then tries 'All shows' and each time-of-day chip, and merges.
+    Returns (merged, all_shows_text)."""
     merged = {}
+    all_text = ""
 
     def grab():
         for name, times in parse_shows(page.inner_text("body")).items():
@@ -112,6 +115,7 @@ def collect_shows(page):
     try:
         page.get_by_text("All shows", exact=True).first.click(timeout=3000)
         page.wait_for_timeout(1500)
+        all_text = page.inner_text("body")
         grab()
     except Exception:
         pass
@@ -122,11 +126,11 @@ def collect_shows(page):
             grab()
         except Exception:
             pass
-    return merged
+    return merged, all_text
 
 
 def format_message(title, date, shows_map, new_names, total_shows, url):
-    lines = [f"{title}", f"{MOVIE_NAME} - {pretty_date(date)}", ""]
+    lines = [title, f"{MOVIE_NAME} - {pretty_date(date)}", ""]
     if shows_map:
         for n, name in enumerate(sorted(shows_map), start=1):
             tag = "NEW: " if name in new_names else ""
@@ -156,21 +160,12 @@ def main():
 
         for date in DATES:
             url = f"{BASE_URL}?date={date}"
-            site = f"seats.movie v4 {date}"
+            site = f"seats.movie v5 {date}"
             s = state.setdefault(
-                site, {"max": None, "names": [], "blocked": False, "unreadable": False}
+                site,
+                {"max": None, "names": [], "last_status": 0, "dumped": False,
+                 "blocked": False, "unreadable": False},
             )
-
-            # Repeat an earlier new-cinema alert every REMIND_EVERY_MIN minutes.
-            pend = s.get("pending")
-            if (
-                pend
-                and pend["count"] < MAX_REMINDERS
-                and time.time() - pend["last"] >= REMIND_EVERY_MIN * 60
-            ):
-                send_telegram(f"REMINDER {pend['count'] + 1}/{MAX_REMINDERS}\n{pend['msg']}")
-                pend["count"] += 1
-                pend["last"] = time.time()
 
             try:
                 resp = page.goto(url, wait_until="domcontentloaded", timeout=60000)
@@ -204,22 +199,16 @@ def main():
                 continue
             s["unreadable"] = False
 
+            now = time.time()
             first_run = s["max"] is None
             increased = (not first_run) and cinemas > s["max"]
+            status_due = now - s["last_status"] >= STATUS_EVERY_MIN * 60 - 120
 
-            if first_run or increased:
-                shows_map = collect_shows(page)
-            else:
-                shows_map = {}
-
-            if first_run:
-                s["max"] = cinemas
-                s["names"] = sorted(shows_map)
-                send_telegram(
-                    format_message("Cinema watch started.", date, shows_map, set(), shows, url)
-                )
-                print(f"[{site}] started: {shows} shows, {cinemas} cinemas")
+            if not (first_run or increased or status_due):
+                print(f"[{site}] checked: {shows} shows, {cinemas} cinemas (quiet)")
                 continue
+
+            shows_map, all_text = collect_shows(page)
 
             if increased:
                 new_names = {n for n in shows_map if n not in s["names"]}
@@ -230,10 +219,28 @@ def main():
                 for _ in range(ALARM_REPEATS):
                     send_telegram(msg)
                     time.sleep(3)
-                s["max"] = cinemas
-                s["names"] = sorted(set(s["names"]) | set(shows_map))
-                s["pending"] = {"msg": msg, "last": time.time(), "count": 0}
-            print(f"[{site}] checked: {shows} shows, {cinemas} cinemas")
+            elif first_run:
+                send_telegram(
+                    format_message("Cinema watch started.", date, shows_map, set(), shows, url)
+                )
+            else:
+                send_telegram(
+                    format_message(
+                        f"Status update (every {STATUS_EVERY_MIN} min).",
+                        date, shows_map, set(), shows, url,
+                    )
+                )
+
+            # One-time debug message so the show-timing reader can be improved.
+            if not s["dumped"] and all_text:
+                flat = " | ".join(l.strip() for l in all_text.splitlines() if l.strip())
+                send_telegram("DEBUG (one time) page text:\n" + flat[:3500])
+                s["dumped"] = True
+
+            s["max"] = max(s["max"] or 0, cinemas)
+            s["names"] = sorted(set(s["names"]) | set(shows_map))
+            s["last_status"] = now
+            print(f"[{site}] message sent: {shows} shows, {cinemas} cinemas")
 
         browser.close()
 
