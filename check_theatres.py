@@ -1,16 +1,17 @@
 """
 New-cinema watcher for seats.movie (runs on GitHub Actions every ~5 minutes).
-Reads the movie page, collects the cinema codes that have shows, and sends
-a Telegram alert when a NEW cinema (not in KNOWN_CODES) appears.
+Opens the movie page in a headless Chrome, collects the cinema codes that have
+shows, and sends a Telegram alert when a NEW cinema (not in KNOWN_CODES) appears.
 """
 
 import json
 import os
 import re
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
+
+from playwright.sync_api import sync_playwright
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHAT_ID = os.environ["CHAT_ID"]
@@ -36,16 +37,6 @@ def send_telegram(text):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     data = urllib.parse.urlencode({"chat_id": CHAT_ID, "text": text}).encode()
     urllib.request.urlopen(url, data=data, timeout=20)
-
-
-def fetch(url):
-    """Returns (http_status, html). Never raises for HTTP errors."""
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return resp.status, resp.read().decode("utf-8", errors="ignore")
-    except urllib.error.HTTPError as e:
-        return e.code, ""
 
 
 def read_venues(html):
@@ -77,42 +68,62 @@ def pretty_date(d):
 def main():
     state = load_state()
 
-    for date in DATES:
-        url = f"{BASE_URL}?date={date}"
-        site = f"seats.movie {date}"
-        s = state.setdefault(site, {"seen": None, "blocked": False})
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        context = browser.new_context(
+            user_agent=USER_AGENT, locale="en-IN", viewport={"width": 1366, "height": 768}
+        )
+        page = context.new_page()
 
-        status, html = fetch(url)
+        for date in DATES:
+            url = f"{BASE_URL}?date={date}"
+            site = f"seats.movie v2 {date}"
+            s = state.setdefault(site, {"seen": None, "blocked": False})
 
-        if status >= 400 and status != 404:
-            print(f"[{site}] HTTP {status}")
-            if not s["blocked"]:
-                send_telegram(f"{site}: could not read the page (HTTP {status}).")
-                s["blocked"] = True
-            continue
-        s["blocked"] = False
+            try:
+                resp = page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                page.wait_for_timeout(6000)
+                for _ in range(3):   # scroll so the full show list loads
+                    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                    page.wait_for_timeout(1000)
+                status = resp.status if resp else 0
+                html = page.content()
+            except Exception as e:
+                print(f"[{site}] could not load page: {e}")
+                continue
 
-        venues = read_venues(html) if status == 200 else {}
-        codes = sorted(venues)
+            if status >= 400 and status != 404:
+                print(f"[{site}] HTTP {status}")
+                if not s["blocked"]:
+                    send_telegram(f"{site}: could not read the page (HTTP {status}).")
+                    s["blocked"] = True
+                continue
+            s["blocked"] = False
 
-        if s["seen"] is None:
-            s["seen"] = codes
-            names = ", ".join(venues.values()) if venues else "none yet"
-            send_telegram(
-                f"Cinema watch started for {pretty_date(date)}. "
-                f"Cinemas with shows now ({len(codes)}): {names}"
-            )
-            print(f"[{site}] started, {len(codes)} cinemas")
-            continue
+            venues = read_venues(html) if status == 200 else {}
+            codes = sorted(venues)
 
-        fresh = [c for c in codes if c not in s["seen"] and c not in KNOWN_CODES]
-        if fresh:
-            names = ", ".join(venues[c] for c in fresh)
-            for _ in range(ALARM_REPEATS):
-                send_telegram(f"NEW CINEMA for {pretty_date(date)}: {names}\n{url}")
-                time.sleep(3)
-        s["seen"] = sorted(set(s["seen"]) | set(codes))
-        print(f"[{site}] checked, {len(codes)} cinemas, new={len(fresh)}")
+            if s["seen"] is None:
+                s["seen"] = codes
+                names = ", ".join(venues.values()) if venues else "none found"
+                send_telegram(
+                    f"Cinema watch started for {pretty_date(date)}. "
+                    f"Cinemas with shows now ({len(codes)}): {names}\n"
+                    f"(HTTP {status}, page size {len(html)})"
+                )
+                print(f"[{site}] started, {len(codes)} cinemas")
+                continue
+
+            fresh = [c for c in codes if c not in s["seen"] and c not in KNOWN_CODES]
+            if fresh:
+                names = ", ".join(venues[c] for c in fresh)
+                for _ in range(ALARM_REPEATS):
+                    send_telegram(f"NEW CINEMA for {pretty_date(date)}: {names}\n{url}")
+                    time.sleep(3)
+            s["seen"] = sorted(set(s["seen"]) | set(codes))
+            print(f"[{site}] checked, {len(codes)} cinemas, new={len(fresh)}")
+
+        browser.close()
 
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
