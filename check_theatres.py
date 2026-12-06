@@ -1,14 +1,17 @@
 """
 Cinema watcher for seats.movie (runs on GitHub Actions every ~5 minutes).
 
-- Every STATUS_EVERY_MIN minutes it sends a status message to Telegram:
-  which cinemas are open and their show timings.
-- When the number of cinemas goes UP, it sends an immediate NEW CINEMA alert.
+- Every STATUS_EVERY_MIN minutes it sends a Telegram message listing the open
+  cinemas and their show timings.
+- When the number of cinemas goes UP, it sends an immediate alert in the same
+  format (header says NEW THEATRE OPEN, the new cinema is marked (NEW)).
 
 Message format:
-    Avengers: Doomsday - 17/12
-    1. Cinema name
-       Show timings: 6:01 AM, 6:30 AM, ...
+    Avengers: Doomsday - 17/12,
+    1.Cinema name
+    Show timings : 6.01am, 6.30am, ...
+    2.Cinema name
+    Show timings : ...
 """
 
 import json
@@ -40,7 +43,8 @@ USER_AGENT = (
 )
 COUNT_RE = re.compile(r"(\d+)\s+shows?\s+at\s+(\d+)\s+cinemas?", re.I)
 TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})\s*([AP]M)$", re.I)
-CITY_RE = re.compile(r"^tirupp?ur\s*[·•|-]", re.I)
+# In the "All shows" view a cinema heading looks like "Sri Sakthi Cinemas Multiplex: Tirupur"
+HEADER_RE = re.compile(r"^(.*\S)\s*:\s*tirupp?ur$", re.I)
 
 
 def send_telegram(text):
@@ -73,25 +77,19 @@ def read_counts(html, body_text):
 
 
 def parse_shows(body_text):
-    """{cinema name: set of times} from the visible page text (best effort).
-    A cinema name is the line just before a 'Tirupur · language · format' line
-    (or two lines before it when the time sits between them)."""
+    """{cinema name: set of times} from the 'All shows' view text."""
     lines = [l.strip() for l in body_text.splitlines() if l.strip()]
     result = {}
     current = None
-    for i, l in enumerate(lines):
-        nxt = lines[i + 1] if i + 1 < len(lines) else ""
-        nxt2 = lines[i + 2] if i + 2 < len(lines) else ""
-        if not TIME_RE.match(l) and CITY_RE.match(nxt):
-            current = l
+    for l in lines:
+        h = HEADER_RE.match(l)
+        if h:
+            current = h.group(1).strip()
             result.setdefault(current, set())
-        elif not TIME_RE.match(l) and TIME_RE.match(nxt) and CITY_RE.match(nxt2):
-            current = l
-            result.setdefault(current, set())
-        else:
-            m = TIME_RE.match(l)
-            if m and current:
-                result[current].add(f"{int(m.group(1))}:{m.group(2)} {m.group(3).upper()}")
+            continue
+        t = TIME_RE.match(l)
+        if t and current:
+            result[current].add(f"{int(t.group(1))}:{t.group(2)} {t.group(3).upper()}")
     return result
 
 
@@ -101,50 +99,46 @@ def time_key(t):
     return (h + (12 if ap == "PM" else 0)) * 60 + mi
 
 
+def fmt_time(t):
+    m = TIME_RE.match(t)
+    return f"{int(m.group(1))}.{m.group(2)}{m.group(3).lower()}"
+
+
 def collect_shows(page):
-    """Reads the page, then tries 'All shows' and each time-of-day chip, and merges.
-    Returns (merged, all_shows_text)."""
+    """Opens 'All shows', then goes through each time-of-day chip, and merges
+    every cinema and timing it sees."""
     merged = {}
-    all_text = ""
 
     def grab():
         for name, times in parse_shows(page.inner_text("body")).items():
             merged.setdefault(name, set()).update(times)
 
-    grab()
     try:
-        page.get_by_text("All shows", exact=True).first.click(timeout=3000)
+        page.get_by_text("All shows", exact=True).first.click(timeout=4000)
         page.wait_for_timeout(1500)
-        all_text = page.inner_text("body")
         grab()
-    except Exception:
-        pass
-    for chip in ("Morning", "Afternoon", "Evening", "Night"):
+    except Exception as e:
+        print(f"could not open All shows: {e}")
+    for chip in ("Afternoon", "Evening", "Night"):
         try:
             page.get_by_text(re.compile(rf"^{chip}\s*\d*$")).first.click(timeout=3000)
-            page.wait_for_timeout(1000)
+            page.wait_for_timeout(1200)
             grab()
-        except Exception:
-            pass
-    return merged, all_text
+        except Exception as e:
+            print(f"could not click {chip}: {e}")
+    return merged
 
 
-def format_message(title, date, shows_map, new_names, total_shows, url):
-    lines = [title, f"{MOVIE_NAME} - {pretty_date(date)}", ""]
+def format_message(header, shows_map, new_names):
+    lines = [f"{header},"]
     if shows_map:
         for n, name in enumerate(sorted(shows_map), start=1):
-            tag = "NEW: " if name in new_names else ""
-            times = ", ".join(sorted(shows_map[name], key=time_key)) or "not read"
-            lines.append(f"{n}. {tag}{name}")
-            lines.append(f"   Show timings: {times}")
-        read = sum(len(v) for v in shows_map.values())
-        if total_shows and read != total_shows:
-            lines.append("")
-            lines.append(f"(read {read} of {total_shows} shows)")
+            tag = " (NEW)" if name in new_names else ""
+            times = ", ".join(fmt_time(t) for t in sorted(shows_map[name], key=time_key))
+            lines.append(f"{n}.{name}{tag}")
+            lines.append(f"Show timings : {times}")
     else:
-        lines.append("Could not read the cinema names. Open the link to see them.")
-    lines.append("")
-    lines.append(url)
+        lines.append("Could not read the theatre list.")
     return "\n".join(lines)
 
 
@@ -160,10 +154,10 @@ def main():
 
         for date in DATES:
             url = f"{BASE_URL}?date={date}"
-            site = f"seats.movie v5 {date}"
+            site = f"seats.movie v6 {date}"
             s = state.setdefault(
                 site,
-                {"max": None, "names": [], "last_status": 0, "dumped": False,
+                {"max": None, "names": [], "last_status": 0,
                  "blocked": False, "unreadable": False},
             )
 
@@ -190,11 +184,7 @@ def main():
             if cinemas is None:
                 print(f"[{site}] could not find the cinema count")
                 if not s["unreadable"]:
-                    snippet = " ".join(body_text.split())[:250]
-                    send_telegram(
-                        f"{pretty_date(date)}: could not find the 'shows at cinemas' line "
-                        f"(HTTP {status}, size {len(html)}).\nPage text starts: {snippet}"
-                    )
+                    send_telegram(f"{pretty_date(date)}: could not read the theatre count from the page.")
                     s["unreadable"] = True
                 continue
             s["unreadable"] = False
@@ -208,39 +198,23 @@ def main():
                 print(f"[{site}] checked: {shows} shows, {cinemas} cinemas (quiet)")
                 continue
 
-            shows_map, all_text = collect_shows(page)
+            shows_map = collect_shows(page)
+            read = sum(len(v) for v in shows_map.values())
+            print(f"[{site}] read {read} of {shows} shows from {len(shows_map)} cinemas")
 
+            title = f"{MOVIE_NAME} - {pretty_date(date)}"
             if increased:
                 new_names = {n for n in shows_map if n not in s["names"]}
-                msg = format_message(
-                    f"NEW CINEMA! Cinemas went from {s['max']} to {cinemas}.",
-                    date, shows_map, new_names, shows, url,
-                )
+                msg = format_message(f"NEW THEATRE OPEN - {title}", shows_map, new_names)
                 for _ in range(ALARM_REPEATS):
                     send_telegram(msg)
                     time.sleep(3)
-            elif first_run:
-                send_telegram(
-                    format_message("Cinema watch started.", date, shows_map, set(), shows, url)
-                )
             else:
-                send_telegram(
-                    format_message(
-                        f"Status update (every {STATUS_EVERY_MIN} min).",
-                        date, shows_map, set(), shows, url,
-                    )
-                )
-
-            # One-time debug message so the show-timing reader can be improved.
-            if not s["dumped"] and all_text:
-                flat = " | ".join(l.strip() for l in all_text.splitlines() if l.strip())
-                send_telegram("DEBUG (one time) page text:\n" + flat[:3500])
-                s["dumped"] = True
+                send_telegram(format_message(title, shows_map, set()))
 
             s["max"] = max(s["max"] or 0, cinemas)
             s["names"] = sorted(set(s["names"]) | set(shows_map))
             s["last_status"] = now
-            print(f"[{site}] message sent: {shows} shows, {cinemas} cinemas")
 
         browser.close()
 
