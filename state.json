@@ -3,5 +3,10 @@
     "seen": null,
     "blocked": true,
     "warned": false
+  },
+  "District Tiruppur movies": {
+    "started": false,
+    "alerted": false,
+    "blocked": true
   }
 }
