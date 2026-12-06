@@ -16,5 +16,10 @@
   "seats.movie v2 20261217": {
     "seen": [],
     "blocked": false
+  },
+  "seats.movie v3 20261217": {
+    "max": 1,
+    "blocked": false,
+    "unreadable": false
   }
 }
