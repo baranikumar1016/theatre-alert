@@ -1,15 +1,12 @@
-
 """
-Cinema watcher for seats.movie
-GitHub Actions: every ~5 minutes.
+Avengers: Doomsday Theatre Watcher
 
-Features:
-- Regular updates every 5 minutes.
-- All existing theatres included in every notification.
-- Newly added theatres marked (NEW).
-- Five repeated messages for a new theatre alert.
-- Detects new theatres even if total count stays the same.
-- No repeated NEW alert for previously detected theatres.
+- GitHub Actions checks every 5 minutes.
+- Sends NEW THEATRE OPEN notification every 30 minutes.
+- Includes ALL existing and newly added theatres.
+- Marks newly detected theatres with (NEW).
+- Repeats the alert every 30 minutes.
+- Remembers detected theatres using state.json.
 """
 
 import json
@@ -25,17 +22,21 @@ BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHAT_ID = os.environ["CHAT_ID"]
 
 # ---------- SETTINGS ----------
+
 MOVIE_NAME = "Avengers: Doomsday"
-BASE_URL = "https://seats.movie/tiruppur/movies/avengers-doomsday-et00439706"
+
+BASE_URL = (
+    "https://seats.movie/tiruppur/movies/"
+    "avengers-doomsday-et00439706"
+)
 
 DATES = ["20261217"]
 
-STATUS_EVERY_MIN = 5
-ALARM_REPEATS = 5
-ALARM_DELAY_SECONDS = 3
-# ------------------------------
+STATUS_EVERY_MIN = 30
 
 STATE_FILE = "state.json"
+
+# ------------------------------
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -43,94 +44,137 @@ USER_AGENT = (
     "Chrome/124.0.0.0 Safari/537.36"
 )
 
-COUNT_RE = re.compile(r"(\d+)\s+shows?\s+at\s+(\d+)\s+cinemas?", re.I)
-TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})\s*([AP]M)$", re.I)
-HEADER_RE = re.compile(r"^(.*\S)\s*:\s*tirupp?ur$", re.I)
+COUNT_RE = re.compile(
+    r"(\d+)\s+shows?\s+at\s+(\d+)\s+cinemas?",
+    re.I
+)
+
+TIME_RE = re.compile(
+    r"^(\d{1,2}):(\d{2})\s*([AP]M)$",
+    re.I
+)
+
+HEADER_RE = re.compile(
+    r"^(.*\S)\s*:\s*tirupp?ur$",
+    re.I
+)
 
 
 def send_telegram(message):
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+
+    url = (
+        f"https://api.telegram.org/"
+        f"bot{BOT_TOKEN}/sendMessage"
+    )
 
     data = urllib.parse.urlencode({
         "chat_id": CHAT_ID,
         "text": message,
-        "disable_web_page_preview": "true",
+        "disable_web_page_preview": "true"
     }).encode()
 
-    with urllib.request.urlopen(url, data=data, timeout=20) as response:
-        result = json.loads(response.read().decode("utf-8"))
+    response = urllib.request.urlopen(
+        url,
+        data=data,
+        timeout=20
+    )
+
+    result = json.loads(
+        response.read().decode()
+    )
 
     if not result.get("ok"):
-        raise RuntimeError(f"Telegram API error: {result}")
+        raise RuntimeError(
+            f"Telegram error: {result}"
+        )
+
+    print("TELEGRAM SUCCESS: Message sent")
 
 
 def load_state():
+
     try:
-        with open(STATE_FILE, encoding="utf-8") as file:
-            return json.load(file)
-    except (FileNotFoundError, json.JSONDecodeError):
+        with open(STATE_FILE, encoding="utf-8") as f:
+            return json.load(f)
+
+    except Exception:
         return {}
 
 
-def save_state(state):
-    with open(STATE_FILE, "w", encoding="utf-8") as file:
-        json.dump(state, file, indent=2, ensure_ascii=False)
-
-
 def pretty_date(date):
+
     return f"{date[6:8]}/{date[4:6]}"
 
 
-def normalize_name(name):
-    return " ".join(name.casefold().split())
-
-
 def read_counts(html, body_text):
+
     for source in (html, body_text):
+
         match = COUNT_RE.search(source)
+
         if match:
-            return int(match.group(1)), int(match.group(2))
+            return (
+                int(match.group(1)),
+                int(match.group(2))
+            )
+
     return None, None
 
 
 def parse_shows(body_text):
-    lines = [line.strip() for line in body_text.splitlines() if line.strip()]
+
+    lines = [
+        line.strip()
+        for line in body_text.splitlines()
+        if line.strip()
+    ]
+
     result = {}
     current = None
 
     for line in lines:
+
         header = HEADER_RE.match(line)
 
         if header:
+
             current = header.group(1).strip()
+
             result.setdefault(current, set())
+
             continue
 
-        time_match = TIME_RE.match(line)
+        match = TIME_RE.match(line)
 
-        if time_match and current:
-            formatted = (
-                f"{int(time_match.group(1))}:"
-                f"{time_match.group(2)} "
-                f"{time_match.group(3).upper()}"
+        if match and current:
+
+            show_time = (
+                f"{int(match.group(1))}:"
+                f"{match.group(2)} "
+                f"{match.group(3).upper()}"
             )
-            result[current].add(formatted)
+
+            result[current].add(show_time)
 
     return result
 
 
-def time_key(value):
-    match = TIME_RE.match(value)
+def time_key(t):
+
+    match = TIME_RE.match(t)
 
     hour = int(match.group(1)) % 12
     minute = int(match.group(2))
     period = match.group(3).upper()
 
-    return (hour + (12 if period == "PM" else 0)) * 60 + minute
+    return (
+        hour + (12 if period == "PM" else 0)
+    ) * 60 + minute
 
 
-def fmt_time(value):
-    match = TIME_RE.match(value)
+def fmt_time(t):
+
+    match = TIME_RE.match(t)
 
     return (
         f"{int(match.group(1))}."
@@ -140,82 +184,120 @@ def fmt_time(value):
 
 
 def collect_shows(page):
+
     merged = {}
 
     def grab():
-        found = parse_shows(page.inner_text("body"))
+
+        found = parse_shows(
+            page.inner_text("body")
+        )
 
         for name, times in found.items():
-            merged.setdefault(name, set()).update(times)
+
+            merged.setdefault(name, set())
+
+            merged[name].update(times)
 
     try:
-        page.get_by_text("All shows", exact=True).first.click(timeout=4000)
+
+        page.get_by_text(
+            "All shows",
+            exact=True
+        ).first.click(timeout=4000)
+
         page.wait_for_timeout(1500)
+
         grab()
 
-    except Exception as error:
-        print(f"Could not open All shows: {error}")
+    except Exception as e:
 
-    for chip in ("Afternoon", "Evening", "Night"):
+        print(f"All shows issue: {e}")
+
+    for chip in (
+        "Afternoon",
+        "Evening",
+        "Night"
+    ):
+
         try:
+
             page.get_by_text(
                 re.compile(rf"^{chip}\s*\d*$")
             ).first.click(timeout=3000)
 
             page.wait_for_timeout(1200)
+
             grab()
 
-        except Exception as error:
-            print(f"Could not click {chip}: {error}")
+        except Exception as e:
+
+            print(f"{chip} filter issue: {e}")
 
     return merged
 
 
-def format_message(header, shows_map, new_names=None):
-    new_keys = {
-        normalize_name(name)
-        for name in (new_names or set())
-    }
+def format_message(
+    header,
+    shows_map,
+    new_names
+):
 
     lines = [f"{header},"]
 
     if not shows_map:
-        lines.append("Could not read the theatre list.")
+
+        lines.append(
+            "Could not read the theatre list."
+        )
+
         return "\n".join(lines)
 
-    for number, name in enumerate(sorted(shows_map), start=1):
+    for number, name in enumerate(
+        sorted(shows_map),
+        start=1
+    ):
 
         tag = (
             " (NEW)"
-            if normalize_name(name) in new_keys
+            if name in new_names
             else ""
         )
 
         times = ", ".join(
-            fmt_time(value)
-            for value in sorted(
+            fmt_time(t)
+            for t in sorted(
                 shows_map[name],
                 key=time_key
             )
         )
 
-        lines.append(f"{number}.{name}{tag}")
-        lines.append(f"Show timings : {times}")
+        lines.append(
+            f"{number}.{name}{tag}"
+        )
+
+        lines.append(
+            f"Show timings : {times}"
+        )
 
     return "\n".join(lines)
 
 
 def main():
+
     state = load_state()
 
-    with sync_playwright() as playwright:
+    with sync_playwright() as p:
 
-        browser = playwright.chromium.launch()
+        browser = p.chromium.launch()
 
         context = browser.new_context(
             user_agent=USER_AGENT,
             locale="en-IN",
-            viewport={"width": 1366, "height": 768},
+            viewport={
+                "width": 1366,
+                "height": 768
+            }
         )
 
         page = context.new_page()
@@ -223,173 +305,202 @@ def main():
         for date in DATES:
 
             url = f"{BASE_URL}?date={date}"
+
             site = f"seats.movie v6 {date}"
 
-            saved = state.setdefault(site, {
-                "max": None,
-                "names": [],
-                "last_status": 0,
-                "blocked": False,
-                "unreadable": False,
-                "list_unreadable": False,
-            })
-
-            previous_names = set(saved.get("names", []))
-
-            previous_keys = {
-                normalize_name(name)
-                for name in previous_names
-            }
+            s = state.setdefault(
+                site,
+                {
+                    "names": [],
+                    "last_status": 0,
+                    "blocked": False,
+                    "unreadable": False
+                }
+            )
 
             try:
+
                 response = page.goto(
                     url,
                     wait_until="domcontentloaded",
-                    timeout=60000,
+                    timeout=60000
                 )
 
                 page.wait_for_timeout(6000)
 
-                http_status = response.status if response else 0
+                status = (
+                    response.status
+                    if response else 0
+                )
+
                 html = page.content()
+
                 body_text = page.inner_text("body")
 
-            except Exception as error:
-                print(f"[{site}] Could not load page: {error}")
+            except Exception as e:
+
+                print(
+                    f"[{site}] Page loading failed: {e}"
+                )
+
                 continue
 
-            if http_status >= 400 and http_status != 404:
+            if status >= 400 and status != 404:
 
-                print(f"[{site}] HTTP {http_status}")
+                print(f"[{site}] HTTP {status}")
 
-                if not saved.get("blocked", False):
+                if not s["blocked"]:
+
                     send_telegram(
-                        f"{site}: could not read the page "
-                        f"(HTTP {http_status})."
+                        f"{site}: Could not read page. "
+                        f"HTTP {status}"
                     )
-                    saved["blocked"] = True
+
+                    s["blocked"] = True
 
                 continue
 
-            saved["blocked"] = False
+            s["blocked"] = False
 
-            shows, cinema_count = read_counts(html, body_text)
+            shows, cinemas = read_counts(
+                html,
+                body_text
+            )
 
-            if cinema_count is None:
+            if cinemas is None:
 
-                print(f"[{site}] Could not find cinema count")
+                print(
+                    f"[{site}] Cinema count unavailable"
+                )
 
-                if not saved.get("unreadable", False):
-                    send_telegram(
-                        f"{pretty_date(date)}: "
-                        "could not read the theatre count."
-                    )
-                    saved["unreadable"] = True
+                if not s["unreadable"]:
 
-                continue
-
-            saved["unreadable"] = False
-
-            # Collect the complete theatre list.
-            shows_map = collect_shows(page)
-
-            if not shows_map:
-
-                print(f"[{site}] Theatre list unreadable")
-
-                if not saved.get("list_unreadable", False):
                     send_telegram(
                         f"{pretty_date(date)}: "
-                        "could not read the theatre list."
+                        "Could not read theatre count."
                     )
-                    saved["list_unreadable"] = True
+
+                    s["unreadable"] = True
 
                 continue
 
-            saved["list_unreadable"] = False
-
-            current_names = set(shows_map)
-
-            # First run establishes existing theatres as baseline.
-            first_run = not previous_keys
-
-            # Detect new theatre by name, not total count.
-            new_names = set()
-
-            if not first_run:
-                new_names = {
-                    name
-                    for name in current_names
-                    if normalize_name(name) not in previous_keys
-                }
+            s["unreadable"] = False
 
             now = time.time()
 
+            first_run = (
+                s["last_status"] == 0
+            )
+
             status_due = (
-                now - float(saved.get("last_status", 0))
+                first_run
+                or now - s["last_status"]
                 >= STATUS_EVERY_MIN * 60
             )
 
-            title = f"{MOVIE_NAME} - {pretty_date(date)}"
-
-            if new_names:
+            if not status_due:
 
                 print(
-                    f"[{site}] NEW THEATRES: "
-                    f"{', '.join(sorted(new_names))}"
+                    f"[{site}] Checked: "
+                    f"{shows} shows, "
+                    f"{cinemas} cinemas. Waiting."
                 )
 
-                # Includes ALL existing and new theatres.
-                message = format_message(
-                    f"NEW THEATRE OPEN - {title}",
-                    shows_map,
-                    new_names,
+                continue
+
+            # Collect ALL existing and new theatres
+
+            shows_map = collect_shows(page)
+
+            read = sum(
+                len(times)
+                for times in shows_map.values()
+            )
+
+            print(
+                f"[{site}] Read {read} shows "
+                f"from {len(shows_map)} cinemas"
+            )
+
+            if not shows_map:
+
+                print(
+                    f"[{site}] Theatre list unreadable. "
+                    "Keeping previous state."
                 )
 
-                # Send five repeated alerts.
-                for repeat in range(ALARM_REPEATS):
+                continue
 
-                    send_telegram(message)
+            # Find genuinely new cinema names
 
-                    if repeat < ALARM_REPEATS - 1:
-                        time.sleep(ALARM_DELAY_SECONDS)
+            previous_names = set(
+                s.get("names", [])
+            )
 
-            elif first_run or status_due:
+            current_names = set(
+                shows_map.keys()
+            )
+
+            new_names = (
+                current_names - previous_names
+            )
+
+            title = (
+                f"{MOVIE_NAME} - "
+                f"{pretty_date(date)}"
+            )
+
+            if first_run:
+
+                # Establish the initial baseline
 
                 message = format_message(
                     title,
-                    shows_map
+                    shows_map,
+                    set()
                 )
-
-                send_telegram(message)
-
-                print(f"[{site}] Regular status sent")
 
             else:
 
-                print(
-                    f"[{site}] Checked: {shows} shows, "
-                    f"{cinema_count} cinemas; no new theatre"
+                # Repeat this alert every 30 minutes
+
+                message = format_message(
+                    f"NEW THEATRE OPEN - {title}",
+                    shows_map,
+                    new_names
                 )
 
-            # Remember all detected theatres.
-            # Previously detected theatres will not trigger NEW again.
-            saved["names"] = sorted(
+            send_telegram(message)
+
+            # Remember all detected theatres
+
+            s["names"] = sorted(
                 previous_names | current_names
             )
 
-            saved["max"] = max(
-                saved.get("max") or 0,
-                cinema_count
-            )
+            s["last_status"] = now
 
-            if new_names or first_run or status_due:
-                saved["last_status"] = now
+            print(
+                f"[{site}] Notification sent successfully"
+            )
 
         browser.close()
 
-    save_state(state)
+    # Save state
+
+    with open(
+        STATE_FILE,
+        "w",
+        encoding="utf-8"
+    ) as f:
+
+        json.dump(
+            state,
+            f,
+            indent=2
+        )
 
 
 if __name__ == "__main__":
+
     main()
