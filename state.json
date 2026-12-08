@@ -2,9 +2,10 @@
   "seats.movie v6 20261217": {
     "max": 1,
     "names": [
+      "Broadway Cinemas",
       "Sri Sakthi Cinemas Multiplex"
     ],
-    "last_status": 1796713824.9923034,
+    "last_status": 1796758183.3243873,
     "blocked": false,
     "unreadable": false,
     "list_unreadable": false
